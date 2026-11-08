@@ -59,6 +59,8 @@ identiques. Se rapprocher par le nom reviendrait à poser la cote de la carte
 normale sur sa version gold.
 """
 
+import collections
+import concurrent.futures
 import json
 import os
 import re
@@ -215,6 +217,41 @@ def tcgdex(path):
         return None
 
 
+def misattributed(code):
+    """Les numéros d'une extension que TCGdex cote sur le produit Cardmarket
+    d'une autre carte.
+
+    À la sortie de Delta Reign (ME06, 6 novembre 2026), TCGdex reliait ses 38
+    cartes secrètes au produit de leur version commune : la Raikou ex
+    illustration spéciale (136) affichait 0,65 €, quand elle se vend autour de
+    70 €. Le signe ne trompe pas : deux numéros sur un même produit. La carte
+    au plus petit numéro garde la cote de TCGdex — c'est la version commune,
+    créée la première —, les autres prennent celle de ce fichier, marquée `f`.
+
+    Vide si TCGdex ne répond pas : l'app garde alors sa cote, comme avant.
+    """
+    listing = tcgdex(f"en/sets/{code.lower()}")
+    if not listing:
+        return set()
+
+    def product_of(local_id):
+        card = tcgdex(f"en/cards/{code.lower()}-{local_id}") or {}
+        return local_id, ((card.get("pricing") or {}).get("cardmarket") or {}).get("idProduct")
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        linked = pool.map(product_of, [c["localId"] for c in listing.get("cards") or []])
+    by_product = collections.defaultdict(list)
+    for local_id, product in linked:
+        if product:
+            key = local_id.lstrip("0") or "0"
+            by_product[product].append(key)
+    wrong = set()
+    for keys in by_product.values():
+        keys.sort(key=lambda k: (int(k) if k.isdigit() else 10**6, k))
+        wrong.update(keys[1:])
+    return wrong
+
+
 def joinable(name):
     """Un nom réduit à ce qui se compare d'un catalogue à l'autre.
 
@@ -343,6 +380,13 @@ def main():
             quotes.pop(code, None)
             continue
         print(f"  {code:8} {group['name'][:46]:46} {found:4} cartes cotées")
+        if not host:
+            wrong = misattributed(code) & set(table)
+            for key in wrong:
+                table[key]["f"] = True
+            if wrong:
+                print(f"           {len(wrong)} cartes que TCGdex cote sur un autre produit : "
+                      "cette cote passe devant")
 
     # Une carte rattachée à la main à son produit Cardmarket prend la cote
     # européenne : c'est celle que voit un vendeur d'ici, et celle que l'app

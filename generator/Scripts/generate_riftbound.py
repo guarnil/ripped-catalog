@@ -48,6 +48,7 @@ import urllib.request
 
 RIFTCODEX = "https://api.riftcodex.com"
 CARDMARKET = "https://downloads.s3.cardmarket.com/productCatalog/productList/products_singles_22.json"
+PRICE_GUIDE = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_22.json"
 # TCGCSV : le miroir libre du catalogue TCGplayer, déjà lu par
 # generate_products.py. Seule source des promos numérotés — voir promo_cards().
 TCGCSV = "https://tcgcsv.com/tcgplayer"
@@ -264,6 +265,83 @@ def match_products(cards, products):
             if len(base) == 1:
                 matched[base[0]["riftbound_id"]] = candidates[0]["idProduct"]
     return matched, ambiguous
+
+
+def link_pending_cards(read):
+    """Relie à Cardmarket les cartes que TCGplayer a saisies avant Riftcodex
+    (`riftbound_cards_of` de generate_products.py) : pose `cm` dans leurs
+    fiches, et rend le nombre de cartes reliées.
+
+    Sans ce lien, l'app n'a aucune cote à leur donner : Radiance, sortie le
+    23 octobre 2026, n'en avait encore aucune le 8 novembre, Riftcodex ne
+    l'ayant toujours pas saisie.
+
+    Le rapprochement est celui de `match_products`, sur des cartes mises à la
+    forme de Riftcodex : même nom, variantes dans l'ordre de création, et un
+    groupe ambigu ne relie que sa carte de base. L'extension Cardmarket est
+    celle qui partage le plus de noms avec les cartes — à condition d'en
+    partager au moins la moitié : avant que Cardmarket crée l'extension, la
+    plus proche n'est qu'une autre, avec quelques réimpressions, et ses prix
+    seraient faux.
+    """
+    products = get(CARDMARKET, "cardmarket_products.json", max_age=DAY)["products"]
+    cards = []
+    for key, detail in read["details"].items():
+        tier = read["index"].get(key, "base")
+        digits = re.match(r"(\d*)(.*)", key)
+        cards.append({
+            "name": detail["n"],
+            "riftbound_id": key,
+            "collector_number": (int(digits.group(1) or 0), digits.group(2)),
+            "metadata": {"signature": tier == "signature",
+                         "overnumbered": tier == "overnumbered",
+                         "alternate_art": tier == "altArt"},
+            "classification": {"rarity": "Epic" if tier == "epic" else detail.get("r", "Common")},
+        })
+    if not cards:
+        return 0
+    expansion = cardmarket_expansion({}, cards, products)
+    names = {normalized_name(c["name"]) for c in cards}
+    shared = names & {normalized_name(p["name"]) for p in products if p["idExpansion"] == expansion}
+    if len(shared) * 2 < len(names):
+        return 0
+    matched, _ = match_products(cards, [p for p in products if p["idExpansion"] == expansion])
+    guide = {line["idProduct"]: line
+             for line in get(PRICE_GUIDE, "cardmarket_price_guide.json", max_age=DAY)["priceGuides"]}
+    linked = 0
+    for key, product in matched.items():
+        if shows_zero(guide.get(product), read["index"].get(key, "base")):
+            continue
+        read["details"][key]["cm"] = product
+        linked += 1
+    return linked
+
+
+def shows_zero(line, tier):
+    """L'app 1.0 afficherait 0 € pour ce produit, aujourd'hui.
+
+    Cardmarket publie `trend: 0` pour une finition qui ne s'est jamais
+    vendue, et la 1.0 le prend pour un prix : les Épiques de Radiance, qui ne
+    se vendent qu'en foil, y seraient toutes à 0 €. Reproduit ici
+    `CardmarketPriceGuide.Entry.price(foil:)` tel qu'il était avant la 1.0.1 :
+    une carte qui tomberait sur un 0 reste sans lien — sans cote — et le
+    gagne au passage suivant où elle s'est vendue.
+
+    À retirer quand la 1.0.1, qui ignore ces 0, aura remplacé la 1.0.
+    """
+    if not line:
+        return False
+
+    def first(*fields):
+        return next((line[f] for f in fields if line.get(f) is not None), None)
+
+    normal = first("trend", "avg", "low")
+    foiled = first("trend-foil", "avg-foil")
+    if tier in ("base", "epic"):
+        price = normal if normal is not None else foiled
+    else:
+        price = foiled if foiled is not None else normal
+    return price == 0
 
 
 def promo_name(name):

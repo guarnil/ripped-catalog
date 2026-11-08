@@ -37,7 +37,9 @@ import sys
 import time
 import urllib.request
 
-TCGCSV = "https://tcgcsv.com/tcgplayer"
+from generate_riftbound import link_pending_cards
+
+TCGCSV ="https://tcgcsv.com/tcgplayer"
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache", "tcgcsv")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, "Ripped", "Resources", "Products.json")
@@ -656,6 +658,11 @@ def main():
     json.dump(catalog, open(OUTPUT, "w"), separators=(",", ":"), ensure_ascii=False, sort_keys=True)
     json.dump(pending, open(PENDING, "w"), separators=(",", ":"), ensure_ascii=False, sort_keys=True)
     pending_cards = {c: v for c, v in pending_cards.items() if c in pending}
+    # Le lien Cardmarket des cartes Riftbound : sans lui, pas de cote — voir
+    # link_pending_cards() dans generate_riftbound.py.
+    for read in pending_cards.values():
+        if read.get("license") == "riftbound":
+            link_pending_cards(read)
     json.dump(pending_cards, open(PENDING_CARDS, "w"), separators=(",", ":"),
               ensure_ascii=False, sort_keys=True)
     json.dump(classic_cards, open(CLASSIC_CARDS, "w"), separators=(",", ":"),
@@ -669,6 +676,8 @@ def main():
         print(f"    {code} : {len(read['index'])} cartes lues chez TCGplayer "
               f"({read['cardCount']} officielles) · "
               + ", ".join(read["main"] + read["more"]))
+        if read.get("license") == "riftbound":
+            print(f"      dont {sum('cm' in d for d in read['details'].values())} reliées à Cardmarket")
     empreintes = sum(len(v) for v in facts.values())
     print(f"  {empreintes} empreintes sur {len(facts)} extensions "
           f"({os.path.getsize(CARD_FACTS) / 1024:.0f} Ko)")
