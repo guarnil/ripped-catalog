@@ -1,15 +1,15 @@
 {
   "files": {
     "CardFacts.json": "7ae93c9868132d268fe28c5e148b4e863c619a3a38feab75d3d6d074211f79e3",
-    "CardIndex.json": "6d0f1a28df14ce05c895cf1b2c2eacb5efff1ab11d521e464de00afd015ce7f5",
-    "CardIndexOnePiece.json": "4d1e16394986d670fb31530be4de6e114ce718373c7623b8ae1e1d4eaf59d2bb",
-    "CardIndexRiftbound.json": "7e7d3b4db3c0f719613ac9df16935eab81678ee2baeffd6af09a6802978f225b",
-    "CardNames.json": "ea5f6fd8ad3667953e3c9dbe5a89c46cf5cfaf6997d54cb37fa4d6f1b07a9b7c",
-    "OnePieceCards.json": "e3962e5821c6e8e4bddc2788c7a1c0487665f81a786fcf1b911137bfa15ba7cc",
-    "Products.json": "54d78d8c53525f94bc3319f26b71769d77fbffe7f7381751f7b07f11c918f9e2",
-    "Quotes.json": "d8c481f9285355a755707461670ba226606acecc5a1aacb5822e4654cedcfb2d",
-    "RiftboundCards.json": "96d489c96aac85c871dfb6fb34b2e9532a0fbcb94b212cb3553bd6bacf65b31c",
-    "extensions.json": "c7468eeb7688a512ba418d042132eddb60cfe0cbaaa8296b991a4c1a9a4dcc34"
+    "CardIndex.json": "8cd4b39376ee998442e0b14abe4288609d4fdd15b9307e7a63651a0f882a388c",
+    "CardIndexOnePiece.json": "8cd18483d343ea478ea36d4e2078442edf2beca191030d0e8deb7f9d3ad30c44",
+    "CardIndexRiftbound.json": "074a75f8b5d2627695600e4a5c346d5ba1e8428d3f027a9e6f57c02f0a9e265b",
+    "CardNames.json": "b2b9a6be581b43ad8711d9f55657e3c1a6041fead69a1a9b4ebf22bcc6ba8d36",
+    "OnePieceCards.json": "4eb18da50a00ef76f36c73f0a247abe90f94d39dfa29ce89636384fd160690f9",
+    "Products.json": "30181ed619ab5535b021273e5f894b1237dfa845b60d784196035ce419fad20b",
+    "Quotes.json": "3a28d0731ac0adb9ec95d4ecd806e31e387a3d9bc684dadf06fcffc01751b48b",
+    "RiftboundCards.json": "48ceac52ccef2fad31f2bf85fbbbaf8e459a3acc383dd6969dd7ecefd4c5ddf5",
+    "extensions.json": "3e4a8903c0d5e8c73f6e30ed72a5592aedd1db07acfab9de4e2b344e99f58cd8"
   },
   "schema": 1
 }
