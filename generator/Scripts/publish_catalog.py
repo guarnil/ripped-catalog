@@ -35,7 +35,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(ROOT, "Ripped", "Models")
@@ -398,13 +398,33 @@ def apply_renames(table, renames):
     return table
 
 
-def check_not_shrinking(name, table, renames=None):
+def aged_out_of_quotes(listed):
+    """Les extensions que `generate_quotes.py` a cessé de coter parce qu'elles
+    ont dépassé son horizon : passé ce délai, TCGdex prend le relais.
+
+    Le script de cotes date une extension par la publication du groupe chez
+    TCGplayer, et ce catalogue par sa sortie : les deux peuvent différer de
+    quelques jours. La marge évite qu'un écart de ce genre bloque la
+    publication autour de l'échéance ; une extension de moins de cinq mois et
+    demi qui disparaît reste, elle, refusée.
+    """
+    from generate_quotes import RECENT_DAYS
+    margin = 7
+    horizon = (date.today() - timedelta(days=RECENT_DAYS - margin)).isoformat()
+    return {e["code"] for e in listed
+            if e.get("releaseDate") and e["releaseDate"] < horizon}
+
+
+def check_not_shrinking(name, table, renames=None, may_leave=()):
     """Refuse une table qui perdrait une extension, ou une bonne part de ses
     cartes, par rapport à la version publiée.
 
     C'est le cas typique d'une API indisponible pendant la génération : le
     script écrit alors une extension vide, et la publier écraserait des
     données justes chez tous les utilisateurs.
+
+    `may_leave` nomme les extensions dont le départ est attendu — dans
+    Quotes.json, celles qui ont vieilli hors de l'horizon des cotes.
     """
     previous_path = os.path.join(SITE, name)
     if not os.path.exists(previous_path):
@@ -413,6 +433,9 @@ def check_not_shrinking(name, table, renames=None):
         previous = json.load(f)
     for code, entries in previous.items():
         code = (renames or {}).get(code, code)
+        if code not in table and code in may_leave:
+            print(f"  {name} : {code} n'est plus cotée ici, TCGdex prend le relais")
+            continue
         if code not in table:
             sys.exit(f"{name} : l'extension {code} disparaîtrait.")
         before = len(entries) if isinstance(entries, dict) else 0
@@ -655,7 +678,8 @@ def main():
         if renames or name in extra:
             data = json.dumps(table, ensure_ascii=False, separators=(",", ":"),
                               sort_keys=True).encode("utf-8")
-        check_not_shrinking(name, table, renames)
+        check_not_shrinking(name, table, renames,
+                            aged_out_of_quotes(listed) if name == "Quotes.json" else ())
         hashes[name] = write(name, data)
 
     publish_history(renames)
