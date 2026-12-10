@@ -2,14 +2,14 @@
   "files": {
     "CardFacts.json": "7ae93c9868132d268fe28c5e148b4e863c619a3a38feab75d3d6d074211f79e3",
     "CardIndex.json": "8cd4b39376ee998442e0b14abe4288609d4fdd15b9307e7a63651a0f882a388c",
-    "CardIndexOnePiece.json": "8cd18483d343ea478ea36d4e2078442edf2beca191030d0e8deb7f9d3ad30c44",
+    "CardIndexOnePiece.json": "df23d1c4cd826440ba35d288f2cf361279859f745332b459e4d2f9433d5a0196",
     "CardIndexRiftbound.json": "7f83566c8ba0137ef10c410eb08102d31c5e179bc1ab75508a5b60f07205852c",
     "CardNames.json": "b2b9a6be581b43ad8711d9f55657e3c1a6041fead69a1a9b4ebf22bcc6ba8d36",
-    "OnePieceCards.json": "4eb18da50a00ef76f36c73f0a247abe90f94d39dfa29ce89636384fd160690f9",
+    "OnePieceCards.json": "91788c95951b5f31abfa3fe860e53764735fe9de2f49942a18aab720f0e97a2b",
     "Products.json": "30181ed619ab5535b021273e5f894b1237dfa845b60d784196035ce419fad20b",
     "Quotes.json": "52b312d4749ebccca7c99227dc601a5a63df5134bc6fece8a877abd4deb5cb69",
     "RiftboundCards.json": "483955e76e14c7bb251e6c1f864576728cab9e067270fa6e17a0ee07df097e6a",
-    "extensions.json": "3e4a8903c0d5e8c73f6e30ed72a5592aedd1db07acfab9de4e2b344e99f58cd8"
+    "extensions.json": "f40e83e8eee04e87aa799a08a06301d5818c988d915fb72d52a8b7a5bb42ff67"
   },
   "schema": 1
 }
