@@ -619,6 +619,15 @@ def main():
     if lost:
         sys.exit("Ces extensions disparaîtraient du catalogue publié : " + ", ".join(lost))
 
+    # L'image déposée dans `logos/` passe avant l'adresse de la source. Pour une
+    # extension fraîchement cataloguée, celle de TCGdex est parfois déduite
+    # (`conventional_logo`) et répond 404 : le ME06 a perdu ainsi son logo le
+    # jour où ses cartes sont arrivées.
+    for entry in listed:
+        deposited = logo_for(entry["code"])
+        if deposited:
+            entry["logoURL"] = deposited
+
     # Jamais un logo de moins, non plus. Un visuel de sachet est lu sur le site
     # officiel du jeu, page par page : une page refusée ne se distingue pas
     # d'une page vide, et la régénération rend alors une extension sans logo
