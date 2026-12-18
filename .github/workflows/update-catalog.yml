@@ -9,6 +9,10 @@
 # chaque passage — c'est ce qui les garde justes, un prix vieillissant plus
 # vite qu'une liste d'extensions.
 #
+# `generate_collection` vient après tous les autres : il lit les index de
+# cartes qu'ils viennent d'écrire, et en tire les cases de l'écran Collection
+# (`Collection.json`).
+#
 # Garde-fous :
 # - une source qui ne répond pas → rien n'est publié ce jour-là, le run échoue
 #   (GitHub envoie un e-mail) et on réessaie le lendemain ;
@@ -57,7 +61,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p generator/Ripped/Models generator/Ripped/Resources
-          for script in generate_catalog generate_riftbound generate_onepiece generate_products generate_quotes; do
+          for script in generate_catalog generate_riftbound generate_onepiece generate_products generate_quotes generate_collection; do
             echo "::group::$script"
             python3 "generator/Scripts/$script.py" 2>&1 | tee -a "$RUNNER_TEMP/generation.log"
             echo "::endgroup::"

@@ -95,6 +95,9 @@ COPIED = [
     # Le nom français de chaque carte : le plus gros texte qu'elle porte, et
     # donc le plus sûr à lire quand le numéro se dérobe.
     "CardNames.json",
+    # Qui est sur chaque hit — Pokémon, champion, personnage : les cases de
+    # l'écran Collection. Voir generate_collection.py.
+    "Collection.json",
 ]
 
 # Publiés sans être embarqués. Une cote vieillit trop vite pour tenir dans un
@@ -431,6 +434,12 @@ def check_not_shrinking(name, table, renames=None, may_leave=()):
         return
     with open(previous_path, encoding="utf-8") as f:
         previous = json.load(f)
+    if name == "Collection.json":
+        # Rangée par jeu, pas par extension : on compare le nombre de hits
+        # identifiés de chaque jeu.
+        previous, table = ({license: {f"{code} {number}": True
+                                      for code, numbers in book["cards"].items() for number in numbers}
+                            for license, book in books.items()} for books in (previous, table))
     for code, entries in previous.items():
         code = (renames or {}).get(code, code)
         if code not in table and code in may_leave:
@@ -519,7 +528,8 @@ def sync_generator():
     os.makedirs(destination, exist_ok=True)
     copied = 0
     for name in sorted(os.listdir(source)):
-        if not name.endswith(".py"):
+        # PokemonSpecies.json suit les scripts : generate_collection.py le lit.
+        if not name.endswith((".py", ".json")):
             continue
         with open(os.path.join(source, name), "rb") as f:
             data = f.read()

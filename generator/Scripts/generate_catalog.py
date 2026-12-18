@@ -48,7 +48,9 @@ RARITY_TIERS = {
     "v":                   ["Holo Rare V", "Holo Rare VMAX", "Holo Rare VSTAR"],
     "illustration":        ["Illustration rare"],
     "specialIllustration": ["Special illustration rare"],
-    "ultra":               ["Ultra Rare"],
+    # « Full Art Trainer » : les Dresseurs pleine image de la Galerie de
+    # Dresseurs de Tempête Argentée, l'équivalent de leurs Ultra Rare.
+    "ultra":               ["Ultra Rare", "Full Art Trainer"],
     "secret":              ["Secret Rare"],
     # « Futuristic Rare » : les deux dernières du 30ᵉ Anniversaire (157-158),
     # au-dessus des illustrations spéciales. TCGplayer les donne en Hyper Rare.
@@ -83,11 +85,22 @@ EXTRA_TIERS = {
     "me02.5": ["megaAttack"],
 }
 
+# Paliers ajoutés derrière « voir plus », sans déplacer ceux de l'extension :
+# un palier qui ne tient qu'à des cartes corrigées à la main (CARD_OVERRIDES).
+EXTRA_MORE_TIERS = {
+    "swsh12.5": ["illustration"],
+}
+
 # Cartes que l'API classe mal, corrigées au numéro. Même cause : la rareté
 # « Méga attaque rare » n'existe pas encore chez TCGdex, qui range ses sept
 # cartes en « Ultra Rare ».
 CARD_OVERRIDES = {
     "me02.5": {tier: list(range(265, 272)) for tier in ["megaAttack"]},
+    # Galerie Galaroise : les Pokémon V, VSTAR et VMAX illustrés (GG35 → GG56),
+    # que TCGdex classe en Ultra Rare, sont rangés en Illustration rare sur
+    # décision. Les Dresseurs pleine image qui suivent (GG57 → GG66) restent
+    # en Ultra Rare.
+    "swsh12.5": {"illustration": [f"GG{n}" for n in range(35, 57)]},
 }
 
 # Sets à écarter : produits qui ne s'ouvrent pas en booster à part entière.
@@ -99,7 +112,13 @@ SKIP = {"sve", "mee", "swsh4.5sv",          # decks d'énergies, Shiny Vault
                                             # l'extension, renumérotées d'après leurs
                                             # sets d'origine — même statut que les
                                             # Shiny Vault ci-dessus.
-SKIP_SUFFIXES = ("tg", "gg")                # sous-collections (galeries)
+# Les galeries — Galerie de Dresseurs (« TG01 »), Galerie Galaroise de Zénith
+# Suprême (« GG41 ») — sont rangées chez TCGdex dans un set à part
+# (« swsh12.5gg »), mais elles sortent des boosters de leur extension : leurs
+# cartes sont versées dans celle-ci, sous leur numéro imprimé.
+GALLERY_SUFFIXES = ("tg", "gg")
+# Extension → son set de galerie, rempli au démarrage.
+GALLERIES = {}
 
 
 # Une source qui ne répond pas fait échouer tout le passage : rien n'est
@@ -180,6 +199,14 @@ def cards_of(set_id):
     return cards
 
 
+def all_cards(set_id):
+    """Les cartes d'une extension, sa galerie comprise."""
+    cards = dict(cards_of(set_id))
+    if set_id in GALLERIES:
+        cards.update(cards_of(GALLERIES[set_id]))
+    return cards
+
+
 def tier_of(rarity_name):
     """Le palier de l'app pour un libellé de l'API, ou None si c'est une base."""
     if rarity_name in BASE_RARITIES:
@@ -206,7 +233,7 @@ def rarities_of(set_id):
     ramène aussi « sv08.5- »).
     """
     present = set()
-    for rarity_name in cards_of(set_id).values():
+    for rarity_name in all_cards(set_id).values():
         tier = tier_of(rarity_name)
         if tier == "other" and rarity_name not in UNKNOWN_SEEN | KNOWN_UNTRACKED:
             # Non bloquant : la carte est simplement ignorée. Le signaler
@@ -217,7 +244,8 @@ def rarities_of(set_id):
             present.add(tier)
     present.update(EXTRA_TIERS.get(set_id, []))
     ordered = [t for t in TIER_ORDER if t in present] or FALLBACK_TIERS
-    return ordered[:3], ordered[3:]
+    more = ordered[3:] + [t for t in EXTRA_MORE_TIERS.get(set_id, []) if t not in ordered]
+    return ordered[:3], more
 
 
 # Quelle série possède quelle extension, d'après l'API. Rempli au démarrage
@@ -287,12 +315,18 @@ def main():
         s["id"] for s in index
         if era_of(s["id"])
         and s["id"].lower() not in SKIP
-        and not s["id"].lower().endswith(SKIP_SUFFIXES)
+        and not s["id"].lower().endswith(GALLERY_SUFFIXES)
     ]
+    for s in index:
+        gallery = s["id"].lower()
+        if gallery.endswith(GALLERY_SUFFIXES) and gallery[:-2] in candidates:
+            GALLERIES[gallery[:-2]] = gallery
+    print(f"  {len(GALLERIES)} galeries rattachées à leur extension : {', '.join(sorted(GALLERIES.values()))}")
     print(f"  {len(candidates)} extensions candidates, récupération du détail…")
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         details = list(pool.map(lambda sid: fetch(f"sets/{sid}"), candidates))
+        gallery_details = dict(zip(GALLERIES, pool.map(lambda sid: fetch(f"sets/{sid}"), GALLERIES.values())))
 
     print("  lecture des raretés réelles, extension par extension…")
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -308,7 +342,8 @@ def main():
         # Le nom français de chaque carte, tel qu'il est imprimé dessus :
         # l'API française le donne dans le détail de l'extension, déjà
         # téléchargé ici. GraphQL, lui, ne répond qu'en anglais.
-        for card in detail.get("cards") or []:
+        gallery_cards = (gallery_details.get(set_id) or {}).get("cards") or []
+        for card in (detail.get("cards") or []) + gallery_cards:
             local = card.get("localId") or ""
             key = local.lstrip("0") if local.isdigit() else local
             if key and card.get("name"):
@@ -389,7 +424,7 @@ def main():
     for entry in entries:
         set_id = entry["code"].lower()
         by_number = {}
-        for local_id, rarity_name in cards_of(set_id).items():
+        for local_id, rarity_name in all_cards(set_id).items():
             # Clés normalisées : « 001 » et « 1 » désignent la même carte, et un
             # scan ne rendra jamais les zéros de tête. Les identifiants non
             # numériques (promos « SWSH001 », galeries) gardent leur forme.
