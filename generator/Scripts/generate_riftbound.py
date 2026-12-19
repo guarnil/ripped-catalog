@@ -48,6 +48,9 @@ import urllib.request
 
 RIFTCODEX = "https://api.riftcodex.com"
 CARDMARKET = "https://downloads.s3.cardmarket.com/productCatalog/productList/products_singles_22.json"
+PRICE_GUIDE = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_22.json"
+# Le taux du jour (BCE), pour comparer et publier les prix TCGplayer en euros.
+EXCHANGE = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=EUR"
 # TCGCSV : le miroir libre du catalogue TCGplayer, déjà lu par
 # generate_products.py. Seule source des promos numérotés — voir promo_cards().
 TCGCSV = "https://tcgcsv.com/tcgplayer"
@@ -267,12 +270,119 @@ def cardmarket_expansion(set_info, cards, products):
     return best
 
 
-def match_products(cards, products):
+class Prices:
+    """Les prix des deux marchés, pour vérifier et départager les liens.
+
+    Cardmarket ne dit pas quel produit est quelle variante, et l'ordre de
+    création ne suffit pas toujours : sur Spiritforged et Unleashed, il a créé
+    les runes d'art alternatif **avant** les runes de base. Mais une rune de
+    base vaut 0,10 € et sa variante 5 € : le prix, lui, ne trompe pas.
+    TCGplayer donne le prix de chaque carte, numéro compris ; Cardmarket celui
+    de chaque produit. Une carte se relie au produit dont le prix est le sien.
+    """
+
+    # Une carte et son produit valent le même prix à ce facteur près.
+    CLOSE = 2.5
+    # Le meilleur candidat doit l'emporter sur le suivant de ce facteur.
+    CLEAR = 2.0
+    # Un lien par ordre de création est démenti au-delà de ce facteur, sur une
+    # carte d'au moins ce prix (en euros) : en dessous, l'écart entre une cote
+    # normale et une cote foil suffit à le dépasser.
+    WRONG, WORTH = 5.0, 3.0
+
+    def __init__(self):
+        guide = get(PRICE_GUIDE, "cardmarket_price_guide.json", max_age=DAY)["priceGuides"]
+        self.guide = {line["idProduct"]: line for line in guide}
+        self.tcg = {}
+        self.rate = None
+        try:
+            request = urllib.request.Request(EXCHANGE, headers=HEADERS)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                self.rate = (json.load(response).get("rates") or {}).get("EUR")
+        except Exception as error:                      # noqa: BLE001
+            print(f"  taux USD→EUR indisponible ({error}) : pas de prix TCGplayer publié aujourd'hui.")
+
+    def add_group(self, group_id):
+        """Charge les prix d'un groupe TCGplayer."""
+        lines = get(f"{TCGCSV}/{TCG_CATEGORY}/{group_id}/prices",
+                    f"tcg_prices_{group_id}.json", max_age=DAY)["results"]
+        for line in lines:
+            price = line.get("marketPrice") or line.get("midPrice")
+            if price:
+                self.tcg.setdefault(line["productId"], {})[line["subTypeName"]] = price
+
+    @staticmethod
+    def foil(tier):
+        """Les variantes ne se vendent qu'en foil : c'est leur cote, comme dans l'app."""
+        return tier not in (None, "base", "epic")
+
+    def of_card(self, card, tier=None):
+        """Le prix TCGplayer d'une carte, en euros, ou None."""
+        lines = self.tcg.get(card.get("created"), {})
+        tier = tier if tier is not None else tier_of(card)
+        order = ("Foil", "Normal") if self.foil(tier) else ("Normal", "Foil")
+        price = next((lines[k] for k in order if lines.get(k)), None)
+        return price * (self.rate or 0.92) if price else None
+
+    def of_product(self, product_id, tier):
+        """La cote Cardmarket d'un produit, telle que l'app l'affichera
+        (`CardmarketPriceGuide.Entry.price(foil:)`), ou None."""
+        line = self.guide.get(product_id)
+        if not line:
+            return None
+        def first(*fields):
+            return next((line[f] for f in fields if line.get(f)), None)
+        normal, foiled = first("trend", "avg"), first("trend-foil", "avg-foil")
+        market = (foiled or normal) if self.foil(tier) else (normal or foiled)
+        return market or first("low")
+
+    @staticmethod
+    def gap(a, b):
+        return max(a, b) / min(a, b)
+
+    def contradicts(self, pairs):
+        """Un des liens est-il démenti par les prix ?"""
+        for card, product in pairs:
+            mine, theirs = self.of_card(card), self.of_product(product["idProduct"], tier_of(card))
+            if mine and theirs and max(mine, theirs) >= self.WORTH and self.gap(mine, theirs) > self.WRONG:
+                return True
+        return False
+
+    def match(self, group, candidates):
+        """Chaque carte au produit de son prix, quand il se distingue
+        clairement des autres. Rend {riftbound_id: idProduct}."""
+        options = []
+        for card in group:
+            mine = self.of_card(card)
+            if not mine:
+                continue
+            gaps = sorted((self.gap(mine, theirs), product["idProduct"])
+                          for product in candidates
+                          if (theirs := self.of_product(product["idProduct"], tier_of(card))))
+            if not gaps or gaps[0][0] > self.CLOSE:
+                continue
+            if len(gaps) > 1 and gaps[1][0] < gaps[0][0] * self.CLEAR:
+                continue                # deux produits au même prix : rien ne tranche
+            options.append((gaps[0][0], card["riftbound_id"], gaps[0][1]))
+        matched, taken = {}, set()
+        for _, card_id, product_id in sorted(options):
+            if product_id not in taken:
+                matched[card_id] = product_id
+                taken.add(product_id)
+        return matched
+
+
+def match_products(cards, products, prices=None):
     """carte → idProduct Cardmarket, à nom égal dans l'ordre des variantes.
 
     Un groupe dont les effectifs diffèrent des deux côtés est ambigu : seule sa
     carte de base est reliée, au plus petit identifiant. Mieux vaut une variante
     sans cote qu'une variante affichée au prix de sa version commune.
+
+    Avec les prix (`Prices`), un groupe ambigu se relie au prix là où il
+    tranche, et la règle de la carte de base ne sert plus qu'à défaut. Un
+    groupe relié dans l'ordre n'est refait au prix que si les prix le
+    démentent **et** proposent pour toutes ses cartes une autre répartition.
 
     Une exception, quand les cartes savent quand elles ont été saisies
     (`created`, l'identifiant TCGplayer) : si celles en trop sont les
@@ -295,14 +405,28 @@ def match_products(cards, products):
         candidates = sorted(groups.get(name, []), key=lambda p: p["idProduct"])
         if not candidates:
             continue
+        in_order = None
         if len(candidates) == len(group) or added_later(group[len(candidates):], group[:len(candidates)]):
-            for card, product in zip(group, candidates):
-                matched[card["riftbound_id"]] = product["idProduct"]
-        else:
-            ambiguous += 1
-            base = [c for c in group if variant_rank(c) == 0]
-            if len(base) == 1:
-                matched[base[0]["riftbound_id"]] = candidates[0]["idProduct"]
+            in_order = list(zip(group, candidates))
+        if in_order:
+            # Le prix ne sert qu'à choisir entre deux répartitions : un lien
+            # sans autre possible reste, même si les deux marchés divergent
+            # (une Épique d'Origins : 18,54 € ici, 2,34 € chez TCGplayer).
+            by_price = prices.match(group, candidates) if prices else {}
+            order = {c["riftbound_id"]: p["idProduct"] for c, p in in_order}
+            if (len(by_price) == len(group) and by_price != order
+                    and prices.contradicts(in_order)):
+                order = by_price
+            matched.update(order)
+            continue
+        ambiguous += 1
+        by_price = prices.match(group, candidates) if prices else {}
+        matched.update(by_price)
+        base = [c for c in group if variant_rank(c) == 0]
+        if (len(base) == 1 and base[0]["riftbound_id"] not in by_price
+                and not (prices and prices.of_card(base[0]))
+                and candidates[0]["idProduct"] not in by_price.values()):
+            matched[base[0]["riftbound_id"]] = candidates[0]["idProduct"]
     return matched, ambiguous
 
 
@@ -491,7 +615,7 @@ def complete_from_tcgplayer(set_cards, tcg):
     return added, fixed
 
 
-def promo_cards(denominators, index, details, cardmarket, tiers):
+def promo_cards(denominators, index, details, cardmarket, tiers, prices=None):
     """Verse dans leur extension d'accueil les promos qui portent son numéro.
 
     Un promo Riftbound n'est pas tiré d'un booster — sachets Nexus Night, kits
@@ -557,6 +681,11 @@ def promo_cards(denominators, index, details, cardmarket, tiers):
             if len(candidates) == 1:
                 entry["cm"] = candidates[0]["idProduct"]
                 linked += 1
+            elif prices and prices.rate:
+                prices.add_group(group["groupId"])
+                fallback = prices.of_card({"created": product["productId"]}, tier or "base")
+                if fallback:
+                    entry["p"] = round(fallback, 2)
             details[code][key] = entry
             added += 1
     return added, linked
@@ -574,6 +703,7 @@ def main():
     print(f"  {len(cards)} cartes Riftcodex, {len(products)} produits Cardmarket")
 
     tcg_groups = tcgplayer_groups()
+    prices = Prices()
     # Une extension que Riftcodex ne liste pas encore — Radiance, deux mois
     # après sa sortie — se lit tout entière chez TCGplayer, dès qu'elle est
     # sortie et qu'elle a l'effectif d'une extension de boosters.
@@ -603,10 +733,12 @@ def main():
         added = fixed = 0
         if code in tcg_groups and not set_info.get("tcgplayer_only"):
             added, fixed = complete_from_tcgplayer(set_cards, tcgplayer_cards(tcg_groups[code])[0])
+        if code in tcg_groups:
+            prices.add_group(tcg_groups[code]["groupId"])
 
         expansion = cardmarket_expansion(set_info, set_cards, products)
         matched, ambiguous = match_products(
-            set_cards, [p for p in products if p["idExpansion"] == expansion])
+            set_cards, [p for p in products if p["idExpansion"] == expansion], prices)
 
         tiers, by_key, card_details = set(), {}, {}
         for card in set_cards:
@@ -623,6 +755,13 @@ def main():
                 entry["i"] = card["image"]
             if card["riftbound_id"] in matched:
                 entry["cm"] = matched[card["riftbound_id"]]
+            # Sans cote Cardmarket, le prix TCGplayer du jour, en euros : les
+            # runes R01b de Radiance n'existent pas encore chez Cardmarket.
+            # L'app ne le lit qu'à défaut de la cote Cardmarket (1.0.2).
+            if prices.rate and not (entry.get("cm") and prices.of_product(entry["cm"], tier)):
+                fallback = prices.of_card(card, tier or "base")
+                if fallback:
+                    entry["p"] = round(fallback, 2)
             card_details[key] = entry
         index[code] = by_key
         details[code] = card_details
@@ -645,15 +784,17 @@ def main():
             "more": ordered[3:],
         })
         priced = sum(1 for c in set_cards if c["riftbound_id"] in matched)
+        fallbacks = sum(1 for e in card_details.values() if "p" in e)
         source = ("TCGplayer seul" if set_info.get("tcgplayer_only") else
                   f"{added} reprises de TCGplayer, {fixed} paliers corrigés")
+        source += f" · {fallbacks} prix TCGplayer de repli"
         print(f"    {code:4} {set_info['name']:14} {len(set_cards):4} cartes · "
               f"Cardmarket {expansion} · {priced} reliées, {ambiguous} groupes ambigus · {source}")
 
     promos, linked = promo_cards(denominators, index, details,
                                  [p for p in products
                                   if p["idExpansion"] not in booster_expansions],
-                                 set_tiers)
+                                 set_tiers, prices)
     print(f"  {promos} promos numérotés versés dans leur extension d'accueil, "
           f"{linked} reliés à Cardmarket")
 
