@@ -393,6 +393,104 @@ def promo_tier(name, rarity):
     return None
 
 
+# Les variantes qu'un nom de produit TCGplayer annonce explicitement.
+TCG_MARKERS = (("Signature", "signature"), ("Overnumbered", "overnumbered"),
+               ("Alternate Art", "altArt"))
+# Sous ce nombre de cartes au même total imprimé, un groupe TCGplayer n'est
+# pas une extension de boosters : bundles, coffrets, Proving Grounds.
+MIN_BOOSTER_CARDS = 100
+
+
+def tcgplayer_groups():
+    """Les groupes TCGplayer Riftbound, par abréviation (« VEN »)."""
+    groups = get(f"{TCGCSV}/{TCG_CATEGORY}/groups", "tcg_groups.json", max_age=DAY)["results"]
+    return {(g["abbreviation"] or "").upper(): g for g in groups if g.get("abbreviation")}
+
+
+def tcgplayer_cards(group):
+    """Les cartes d'un groupe TCGplayer, à la forme des cartes Riftcodex.
+
+    TCGplayer saisit une extension en entier et dès sa sortie ; Riftcodex en
+    oublie : les 9 signatures de Vendetta, Radiance tout entière. Ces cartes
+    comblent ses trous (voir `complete_from_tcgplayer`). Le nom garde ses
+    marques de variante, que `normalized_name` retire pour le rapprochement
+    avec Cardmarket ; `created`, l'identifiant TCGplayer, dit dans quel ordre
+    elles ont été saisies.
+    """
+    products = get(f"{TCGCSV}/{TCG_CATEGORY}/{group['groupId']}/products",
+                   f"tcg_products_{group['groupId']}.json", max_age=DAY)["results"]
+    cards, totals = {}, collections.Counter()
+    for product in products:
+        fields = {e["name"]: e["value"] for e in product.get("extendedData") or []}
+        printed = (fields.get("Number") or "").strip()
+        if not printed or "//" in printed or "//" in product["name"]:
+            continue                    # un produit scellé, un jeton
+        number, _, total = printed.partition("/")
+        number = number.strip().lower()
+        if total.strip().isdigit():
+            totals[int(total)] += 1
+        variants = " ".join(re.findall(r"\(([^)]*)\)", product["name"]))
+        flags = {flag: False for flag in ("signature", "overnumbered", "alternate_art")}
+        for marker, tier in TCG_MARKERS:
+            if marker in variants:
+                flags[{"altArt": "alternate_art"}.get(tier, tier)] = True
+        rarity = fields.get("Rarity") or "Common"
+        digits = re.match(r"(\d*)", number).group(1)
+        card = {
+            "riftbound_id": f"{(group['abbreviation'] or '').lower()}-{number}-{total.strip() or '0'}",
+            # « Fury Rune (R01a) » : seules les marques de variante restent.
+            "name": re.sub(r"\s*\((?!Alternate Art|Overnumbered|Signature)[^)]*\)", "", product["name"]).strip(),
+            "collector_number": int(digits) if digits else 0,
+            "metadata": flags,
+            "classification": {"rarity": rarity},
+            "media": {},
+            "image": TCG_IMAGE.format(id=product["productId"]),
+            "created": product["productId"],
+        }
+        cards.setdefault(card_key(card), card)     # le premier trouvé gagne
+    return cards, totals
+
+
+def complete_from_tcgplayer(set_cards, tcg):
+    """Ajoute aux cartes Riftcodex d'une extension celles qu'il n'a pas, et
+    reprend les variantes que TCGplayer nomme et que Riftcodex a manquées.
+
+    Seuls les **hits** s'ajoutent. Le groupe TCGplayer d'une extension range
+    aussi des promos — les runes R01b et R01c des soirées Nexus, la
+    rune 007b/298 d'Origins — qui ne sortent pas du booster : ajoutées, elles
+    rendaient ambigus les groupes de même nom, et les runes d'Origins y
+    perdaient leur cote.
+
+    Une carte connue des deux garde sa fiche Riftcodex, mais prend les
+    indicateurs que le nom TCGplayer annonce (« (Overnumbered) ») et son
+    identifiant TCGplayer, qui date sa saisie. Rend le nombre de cartes
+    ajoutées et de paliers corrigés.
+    """
+    known = {card_key(c): c for c in set_cards}
+    added = fixed = 0
+    for key, extra in tcg.items():
+        card = known.get(key)
+        if card is None:
+            if tier_of(extra) and extra["classification"]["rarity"] != "Promo":
+                set_cards.append(extra)
+                added += 1
+            continue
+        card["created"] = extra["created"]
+        # TCGplayer nomme comme Cardmarket (« Kennen, Heart of the Tempest ») ;
+        # Riftcodex perd parfois le champion (« Defender of Tomorrow ») ou en
+        # ajoute (« Yordle, Kennen - … ») : la carte ne trouvait plus son
+        # produit Cardmarket.
+        if normalized_name(extra["name"]) != normalized_name(card["name"]):
+            card["name"] = extra["name"]
+        before = tier_of(card)
+        for flag, value in extra["metadata"].items():
+            if value:
+                card["metadata"][flag] = True
+        if tier_of(card) != before:
+            fixed += 1
+    return added, fixed
+
+
 def promo_cards(denominators, index, details, cardmarket, tiers):
     """Verse dans leur extension d'accueil les promos qui portent son numéro.
 
@@ -420,9 +518,12 @@ def promo_cards(denominators, index, details, cardmarket, tiers):
         by_name[promo_name(product["name"])].append(product)
 
     added = linked = 0
+    # Les groupes de promos d'abord, puis tous les autres : TCGplayer range
+    # aussi des promos ailleurs, et les déplace. La rune 007b/298 a rejoint le
+    # groupe d'Origins, le Teemo 263a/298 celui des bundles — et l'index les
+    # avait perdus. Seuls les numéros absents de l'extension sont versés.
+    groups = sorted(groups, key=lambda g: (g["abbreviation"] or "").upper() not in PROMO_SETS)
     for group in groups:
-        if (group["abbreviation"] or "").upper() not in PROMO_SETS:
-            continue
         products = get(f"{TCGCSV}/{TCG_CATEGORY}/{group['groupId']}/products",
                        f"tcg_products_{group['groupId']}.json", max_age=DAY)["results"]
         for product in products:
@@ -447,8 +548,9 @@ def promo_cards(denominators, index, details, cardmarket, tiers):
             index[code][key] = tier or "base"
             # Le tirage est la seule chose qui distingue ce promo de la carte de
             # booster du même nom : il se dit dans le nom, faute d'un palier.
-            label = display_name(name)
-            entry = {"n": label if "Promo" in label else f"{label} (Promo)",
+            label = re.sub(r"\s*\((?!Promo)[A-Z]\)$", "", display_name(name))   # « Fury Rune (B) »
+            promo = rarity == "Promo" or (group["abbreviation"] or "").upper() in PROMO_SETS
+            entry = {"n": label if "Promo" in label or not promo else f"{label} (Promo)",
                      "r": rarity or "Promo",
                      "i": TCG_IMAGE.format(id=product["productId"])}
             candidates = by_name.get(promo_name(name), [])
@@ -471,6 +573,22 @@ def main():
     products = get(CARDMARKET, "cardmarket_products.json")["products"]
     print(f"  {len(cards)} cartes Riftcodex, {len(products)} produits Cardmarket")
 
+    tcg_groups = tcgplayer_groups()
+    # Une extension que Riftcodex ne liste pas encore — Radiance, deux mois
+    # après sa sortie — se lit tout entière chez TCGplayer, dès qu'elle est
+    # sortie et qu'elle a l'effectif d'une extension de boosters.
+    listed = {s["set_id"] for s in sets}
+    today = time.strftime("%Y-%m-%d")
+    for code, group in sorted(tcg_groups.items()):
+        if code in listed or code in SKIP or (group.get("publishedOn") or "9")[:10] > today:
+            continue
+        tcg, totals = tcgplayer_cards(group)
+        if not totals or totals.most_common(1)[0][1] < MIN_BOOSTER_CARDS:
+            continue
+        sets.append({"set_id": code, "name": group["name"],
+                     "published_on": group["publishedOn"], "tcgplayer_only": True})
+        cards += [dict(c, set={"set_id": code}) for c in tcg.values()]
+
     entries, index, details = [], {}, {}
     # De quoi verser ensuite les promos : le dénominateur imprimé de chaque
     # extension, ses paliers, et les extensions Cardmarket déjà prises.
@@ -482,6 +600,9 @@ def main():
         set_cards = [c for c in cards if c["set"]["set_id"] == code]
         if not set_cards:
             continue
+        added = fixed = 0
+        if code in tcg_groups and not set_info.get("tcgplayer_only"):
+            added, fixed = complete_from_tcgplayer(set_cards, tcgplayer_cards(tcg_groups[code])[0])
 
         expansion = cardmarket_expansion(set_info, set_cards, products)
         matched, ambiguous = match_products(
@@ -498,6 +619,8 @@ def main():
             image = (card.get("media") or {}).get("image_url")
             if image:
                 entry["i"] = image + IMAGE_PARAMS
+            elif card.get("image"):
+                entry["i"] = card["image"]
             if card["riftbound_id"] in matched:
                 entry["cm"] = matched[card["riftbound_id"]]
             card_details[key] = entry
@@ -505,7 +628,8 @@ def main():
         details[code] = card_details
 
         # Le total imprimé (« /298 ») : le plus fréquent des suffixes d'identifiant.
-        totals = collections.Counter(c["riftbound_id"].rsplit("-", 1)[-1] for c in set_cards)
+        totals = collections.Counter(c["riftbound_id"].rsplit("-", 1)[-1] for c in set_cards
+                                     if c["riftbound_id"].rsplit("-", 1)[-1] != "0")
         printed = int(next(t for t, _ in totals.most_common() if t.isdigit()))
         denominators[printed] = code
         set_tiers[code] = tiers
@@ -521,8 +645,10 @@ def main():
             "more": ordered[3:],
         })
         priced = sum(1 for c in set_cards if c["riftbound_id"] in matched)
+        source = ("TCGplayer seul" if set_info.get("tcgplayer_only") else
+                  f"{added} reprises de TCGplayer, {fixed} paliers corrigés")
         print(f"    {code:4} {set_info['name']:14} {len(set_cards):4} cartes · "
-              f"Cardmarket {expansion} · {priced} reliées, {ambiguous} groupes ambigus")
+              f"Cardmarket {expansion} · {priced} reliées, {ambiguous} groupes ambigus · {source}")
 
     promos, linked = promo_cards(denominators, index, details,
                                  [p for p in products
