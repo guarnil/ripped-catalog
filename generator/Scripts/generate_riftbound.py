@@ -48,7 +48,6 @@ import urllib.request
 
 RIFTCODEX = "https://api.riftcodex.com"
 CARDMARKET = "https://downloads.s3.cardmarket.com/productCatalog/productList/products_singles_22.json"
-PRICE_GUIDE = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_22.json"
 # TCGCSV : le miroir libre du catalogue TCGplayer, déjà lu par
 # generate_products.py. Seule source des promos numérotés — voir promo_cards().
 TCGCSV = "https://tcgcsv.com/tcgplayer"
@@ -306,42 +305,9 @@ def link_pending_cards(read):
     if len(shared) * 2 < len(names):
         return 0
     matched, _ = match_products(cards, [p for p in products if p["idExpansion"] == expansion])
-    guide = {line["idProduct"]: line
-             for line in get(PRICE_GUIDE, "cardmarket_price_guide.json", max_age=DAY)["priceGuides"]}
-    linked = 0
     for key, product in matched.items():
-        if shows_zero(guide.get(product), read["index"].get(key, "base")):
-            continue
         read["details"][key]["cm"] = product
-        linked += 1
-    return linked
-
-
-def shows_zero(line, tier):
-    """L'app 1.0 afficherait 0 € pour ce produit, aujourd'hui.
-
-    Cardmarket publie `trend: 0` pour une finition qui ne s'est jamais
-    vendue, et la 1.0 le prend pour un prix : les Épiques de Radiance, qui ne
-    se vendent qu'en foil, y seraient toutes à 0 €. Reproduit ici
-    `CardmarketPriceGuide.Entry.price(foil:)` tel qu'il était avant la 1.0.1 :
-    une carte qui tomberait sur un 0 reste sans lien — sans cote — et le
-    gagne au passage suivant où elle s'est vendue.
-
-    À retirer quand la 1.0.1, qui ignore ces 0, aura remplacé la 1.0.
-    """
-    if not line:
-        return False
-
-    def first(*fields):
-        return next((line[f] for f in fields if line.get(f) is not None), None)
-
-    normal = first("trend", "avg", "low")
-    foiled = first("trend-foil", "avg-foil")
-    if tier in ("base", "epic"):
-        price = normal if normal is not None else foiled
-    else:
-        price = foiled if foiled is not None else normal
-    return price == 0
+    return len(matched)
 
 
 def promo_name(name):
