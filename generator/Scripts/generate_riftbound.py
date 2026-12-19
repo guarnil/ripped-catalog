@@ -156,7 +156,18 @@ def all_cards():
     while True:
         data = get(f"{RIFTCODEX}/cards?size=100&page={page}", f"cards_{page}.json")
         for card in data["items"]:
-            cards[card["riftbound_id"]] = card      # Vendetta liste des doublons
+            # Vendetta liste des doublons, et l'un des deux est souvent
+            # incomplet : 25 overnumbered n'ont l'indicateur que sur l'un, et
+            # « Rogue Assassin » y perd son « Akali - ». On garde les
+            # indicateurs des deux, et le nom le plus complet.
+            known = cards.get(card["riftbound_id"])
+            if known:
+                for flag, value in known["metadata"].items():
+                    if value is True:
+                        card["metadata"][flag] = True
+                if len(known["name"]) > len(card["name"]):
+                    card["name"] = known["name"]
+            cards[card["riftbound_id"]] = card
         if page >= data["pages"]:
             return list(cards.values())
         page += 1
@@ -188,7 +199,7 @@ def tier_of(card):
     flags = card["metadata"]
     if flags["signature"]:
         return "signature"
-    if flags["overnumbered"]:
+    if flags["overnumbered"] or beyond_count(card):
         return "overnumbered"
     if flags["alternate_art"]:
         return "altArt"
@@ -198,6 +209,28 @@ def tier_of(card):
     if rarity == "Epic":
         return "epic"
     return None
+
+
+def beyond_count(card):
+    """Le numéro dépasse-t-il le total imprimé (`ven-187-166`) ?
+
+    C'est la définition même d'une overnumbered, et Riftcodex n'en pose pas
+    toujours l'indicateur : Ambessa 187/166 sortait en simple Épique, et
+    Baron Nashor 238/219 aussi. Les signatures, au-delà du total elles
+    aussi, sont reconnues avant.
+    """
+    match = re.fullmatch(r"[a-z]+-(\d+)[a-z]?-(\d+)", card["riftbound_id"])
+    return bool(match) and int(match.group(1)) > int(match.group(2))
+
+
+def creation_order(card):
+    """L'ordre dans lequel Cardmarket crée une carte et ses variantes : la
+    base d'abord, puis les variantes, et à palier égal les numéros chiffrés
+    avant les spéciaux (`SP3`) — créés le lendemain sur Radiance. Triés au
+    numéro, les spéciaux passaient devant (`SP3` → 0) et Evelynn 109A
+    prenait la cote de la SP3, et inversement."""
+    key = card.get("key") or card_key(card)
+    return (variant_rank(card), not key[:1].isdigit(), card["collector_number"], card["riftbound_id"])
 
 
 def variant_rank(card):
@@ -240,6 +273,13 @@ def match_products(cards, products):
     Un groupe dont les effectifs diffèrent des deux côtés est ambigu : seule sa
     carte de base est reliée, au plus petit identifiant. Mieux vaut une variante
     sans cote qu'une variante affichée au prix de sa version commune.
+
+    Une exception, quand les cartes savent quand elles ont été saisies
+    (`created`, l'identifiant TCGplayer) : si celles en trop sont les
+    dernières venues, toutes après les autres, c'est que Cardmarket ne les a
+    pas encore créées. Les autres se relient dans l'ordre. Ce sont les runes
+    R01b à R06b de Radiance, ajoutées trois semaines après la sortie : sans
+    cette règle, les R01a à R06a restaient sans cote.
     """
     groups = collections.defaultdict(list)
     for product in products:
@@ -251,11 +291,11 @@ def match_products(cards, products):
         by_name[normalized_name(card["name"])].append(card)
 
     for name, group in by_name.items():
-        group.sort(key=lambda c: (variant_rank(c), c["collector_number"], c["riftbound_id"]))
+        group.sort(key=creation_order)
         candidates = sorted(groups.get(name, []), key=lambda p: p["idProduct"])
         if not candidates:
             continue
-        if len(candidates) == len(group):
+        if len(candidates) == len(group) or added_later(group[len(candidates):], group[:len(candidates)]):
             for card, product in zip(group, candidates):
                 matched[card["riftbound_id"]] = product["idProduct"]
         else:
@@ -264,6 +304,13 @@ def match_products(cards, products):
             if len(base) == 1:
                 matched[base[0]["riftbound_id"]] = candidates[0]["idProduct"]
     return matched, ambiguous
+
+
+def added_later(surplus, kept):
+    """Les cartes en trop sont-elles toutes arrivées après les autres ?"""
+    if not surplus or not kept or any("created" not in c for c in surplus + kept):
+        return False
+    return min(c["created"] for c in surplus) > max(c["created"] for c in kept)
 
 
 def link_pending_cards(read):
@@ -288,14 +335,17 @@ def link_pending_cards(read):
     for key, detail in read["details"].items():
         tier = read["index"].get(key, "base")
         digits = re.match(r"(\d*)(.*)", key)
+        created = re.search(r"/product/(\d+)_", detail.get("i", ""))
         cards.append({
             "name": detail["n"],
             "riftbound_id": key,
+            "key": key,
             "collector_number": (int(digits.group(1) or 0), digits.group(2)),
             "metadata": {"signature": tier == "signature",
                          "overnumbered": tier == "overnumbered",
                          "alternate_art": tier == "altArt"},
             "classification": {"rarity": "Epic" if tier == "epic" else detail.get("r", "Common")},
+            **({"created": int(created.group(1))} if created else {}),
         })
     if not cards:
         return 0
